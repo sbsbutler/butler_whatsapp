@@ -27,12 +27,14 @@ def test_template_rules():
 	ok = meta.validate_template_text("مرحباً {{1}}، طلبك {{2}} جاهز.", ["أحمد", "SO-1"], footer="باتلر")
 	assert ok == []
 	bad = meta.validate_template_text("{{1}} مرحبا {{3}}", ["a,b"])
-	assert any("متتالية" in p for p in bad)
-	assert any("يبدأ" in p for p in bad)
-	assert any("فاصلة" in p for p in bad)
-	assert any("عدد الأمثلة" in p for p in bad)
-	assert any("متجاورين" in p for p in meta.validate_template_text("أهلا {{1}}{{2}} شكرا", ["a", "b"]))
-	assert any("التذييل" in p for p in meta.validate_template_text("نص", [], footer="x" * 61))
+	assert any("consecutive" in p for p in bad)
+	assert any("start or end" in p for p in bad)
+	assert any("comma" in p for p in bad)
+	assert any("number of samples" in p for p in bad)
+	assert any("next to each other" in p for p in meta.validate_template_text("أهلا {{1}}{{2}} شكرا", ["a", "b"]))
+	assert any("footer" in p for p in meta.validate_template_text("نص", [], footer="x" * 61))
+	# messages go through the translator
+	assert all(p.startswith("AR:") for p in meta.validate_template_text("", [], tr=lambda t: "AR:" + t))
 
 
 def test_signature():
@@ -46,7 +48,9 @@ def test_signature():
 
 def test_errors_explained():
 	assert "24" in meta.explain_error(131047)
-	assert meta.explain_error("999", "Title", "Details") == "Title — Details (#999)"
+	assert meta.explain_error("999", "Title", "Details") == "Title - Details (#999)"
+	assert meta.explain_error(190, tr=lambda t: "AR") == "AR (#190)"
+	assert meta.explain_error(None) == "WhatsApp error"
 	payload = {"entry": [{"changes": [{"value": {"statuses": [
 		{"id": "wamid.1", "status": "failed", "errors": [{"code": 131026, "title": "Undeliverable"}]},
 		{"id": "wamid.2", "status": "delivered"},
@@ -159,6 +163,7 @@ def comp(monkeypatch):
 	access.assignee = lambda num: None
 	access.supervisors = lambda: ["boss@x"]
 	access.is_supervisor = lambda u=None: False
+	access.notify_targets = lambda num: ["agent@x"]
 	monkeypatch.setitem(sys.modules, "butler_whatsapp.access", access)
 	import butler_whatsapp
 
@@ -177,7 +182,7 @@ def comp(monkeypatch):
 
 	monkeypatch.setattr(mod, "_record_consent", lambda num, state, source, by, note=None: fr.state.recorded.append((num, state, source)))
 	monkeypatch.setattr(mod, "enqueue_auto_text", lambda num, text, kind="auto": fr.state.sent.append((num, text)))
-	monkeypatch.setattr(mod, "notify_users", lambda users, subject, url=None, document=None: fr.state.notified.append(subject))
+	monkeypatch.setattr(mod, "notify_users", lambda users, subject, url=None, document=None, args=(): fr.state.notified.append(subject))
 	return mod, fr
 
 
@@ -200,7 +205,7 @@ def test_opt_in_required_outside_window(comp):
 	fr.state.last_in = datetime(2026, 10, 11, 9, 0)  # wrote 1h ago -> service window
 	mod.check_template_send("966500", _tpl())
 	fr.state.last_in = None
-	fr.state.consent = {"butler_consent": mod.OPTED_IN, "butler_consent_source": "نموذج الموقع"}
+	fr.state.consent = {"butler_consent": mod.OPTED_IN, "butler_consent_source": "Website form"}
 	mod.check_template_send("966500", _tpl())
 
 
@@ -269,3 +274,42 @@ def test_away_and_welcome(comp, monkeypatch):
 	fr.db.count = lambda *a, **k: 5
 	auto.on_incoming(_AD({"from": "966500000001", "content_type": "text"}))
 	assert sent == []
+
+
+def test_customer_language_and_texts(comp):
+	mod, fr = comp
+	assert mod.script_language("Hello, I need a quote") == "en"
+	assert mod.script_language("السلام عليكم ابغى عرض سعر") == "ar"
+	assert mod.script_language(None) == "ar"
+	fr.state.settings = {"opt_out_reply": "تم الإيقاف", "opt_out_reply_en": "Stopped"}
+	assert mod.customer_text("966500000001", "opt_out_reply", "STOP please") == "Stopped"
+	assert mod.customer_text("966500000001", "opt_out_reply", "إيقاف") == "تم الإيقاف"
+	fr.state.settings = {"opt_out_reply": "تم الإيقاف"}
+	assert mod.customer_text("966500000001", "opt_out_reply", "STOP") == "تم الإيقاف"  # no English text set
+
+
+def test_contains_keyword_for_routing():
+	kws = "عرض سعر\nتسعيره\nquotation"
+	assert meta.contains_keyword("السلام عليكم ابغى عرض سعر للستائر", kws) == "عرض سعر"
+	assert meta.contains_keyword("ممكن التسعيرة؟", kws) == "تسعيره"
+	assert meta.contains_keyword("Please send a Quotation.", kws) == "quotation"
+	assert meta.contains_keyword("عندي عرض", kws) is None
+	assert meta.contains_keyword("الصيانة متى تجون", "صيانه") == "صيانه"
+	assert meta.contains_keyword("وصيانة المكيف", "صيانة") == "صيانة"
+	assert meta.contains_keyword("", kws) is None
+	assert meta.contains_keyword("ما يشتغل الجهاز", "ما يشتغل") == "ما يشتغل"
+	assert meta.contains_keyword("مايشتغل", "ما يشتغل") is None
+
+
+def test_booking_counts_as_consent_for_its_own_messages(comp):
+	mod, fr = comp
+	with pytest.raises(fr.Throw):
+		mod.check_template_send("966500", _tpl())  # ordinary template: consent needed
+	mod.check_template_send("966500", _tpl(), booking=True)  # appointment confirmation: the booking is enough
+	fr.state.settings = {"require_opt_in": 1, "appointment_booking_is_consent": 0}
+	with pytest.raises(fr.Throw):
+		mod.check_template_send("966500", _tpl(), booking=True)  # setting off
+	fr.state.settings = {"require_opt_in": 1}
+	fr.state.consent = {"butler_consent": mod.OPTED_OUT}
+	with pytest.raises(fr.Throw):
+		mod.check_template_send("966500", _tpl(), booking=True)  # an opt-out always wins

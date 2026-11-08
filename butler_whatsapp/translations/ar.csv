@@ -108,6 +108,8 @@ Business Hours and Automatic Replies,أوقات الدوام والرد الآل
 Business Hours and Automatic Replies,أوقات الدوام والرد الآلي,WhatsApp
 Butler - WhatsApp,باتلر - واتساب
 Butler - WhatsApp,باتلر - واتساب,WhatsApp
+Butler System,نظام باتلر
+Butler System,نظام باتلر,WhatsApp
 Button (optional),زر (اختياري)
 Button (optional),زر (اختياري),WhatsApp
 Button Text,نص الزر
@@ -1599,4 +1601,3 @@ video,فيديو,WhatsApp
 {0} was given the WhatsApp Agent role,أُعطي {0} دور WhatsApp Agent,WhatsApp
 ⏰ {0} has been waiting for a reply for {1} minutes,⏰ {0} ينتظر الرد منذ {1} دقيقة
 ⏰ {0} has been waiting for a reply for {1} minutes,⏰ {0} ينتظر الرد منذ {1} دقيقة,WhatsApp
-Butler System,نظام باتلر,
